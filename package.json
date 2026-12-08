@@ -1,0 +1,24 @@
+{
+  "name": "doorman",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Credential broker for AI agents: the agent asks for a login, the owner approves it from their phone and Doorman signs in with its own browser, so the agent never sees the password.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crisandrews/doorman.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build-ocr.js",
+    "pretest": "node scripts/build-ocr.js",
+    "test": "node --test --test-concurrency=1 --test-timeout=240000 test/",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

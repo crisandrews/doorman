@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchDaemon template for the doorman.
+  scripts/install-service-user.sh installs it, replacing __NODE__ (the doorman's own node, owned by
+  root, in /opt/doorman/runtime), __APP__, __HOME__ and __LOGS__.
+  It runs as the hidden user _doorman (no shell, no GUI session).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.crisandrews.doorman</string>
+  <key>UserName</key>
+  <string>_doorman</string>
+  <key>GroupName</key>
+  <string>_doorman</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__APP__/src/server.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DOORMAN_CONFIG</key>
+    <string>__APP__/../config.json</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>PATH</key>
+    <string>/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>__HOME__</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- Standard, not Background: the owner waits on the phone while Chrome and the OCR work; with
+       Background, macOS throttles them and the 25 s steps could time out. -->
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>StandardOutPath</key>
+  <string>__LOGS__/doorman.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGS__/doorman.err.log</string>
+</dict>
+</plist>

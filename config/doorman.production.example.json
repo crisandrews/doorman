@@ -1,0 +1,56 @@
+{
+  "_comment": "Production EXAMPLE. Replace <machine>.<tailnet> and <your-login>@<domain> (the Tailscale login of the phone that approves). Public port: a free one in tailscale serve, outside the ports that allow Funnel (443, 8443, 10000). agent.name is how the agent is named on the approval page. ui.locale is the language of the doorman's pages: \"en\" (default) or \"es\". browser.locale is the language the doorman's Chrome presents to the sites while it signs in (default \"en-US\"; for example \"es-CL\"). remember: \"Remember on this Mac\", off by default (see the README, \"Remembered logins\"). Register the real sites afterwards, with their selectors checked by hand. Never put passwords here.",
+  "dataDir": "/var/doorman/data",
+  "agentTokenFile": "/opt/doorman/agent-token",
+  "api": { "host": "127.0.0.1", "port": 8711 },
+  "approval": {
+    "host": "127.0.0.1",
+    "port": 8712,
+    "publicBaseUrl": "https://<machine>.<tailnet>.ts.net:8712",
+    "allowedHosts": ["<machine>.<tailnet>.ts.net:8712"],
+    "ttlSeconds": 300,
+    "otpTimeoutSeconds": 180,
+    "waitForStepSeconds": 40,
+    "secureCookies": true,
+    "requireTailscaleLogin": "<your-login>@<domain>"
+  },
+  "target": { "cdpUrl": "http://127.0.0.1:19222", "denyPorts": [] },
+  "browser": {
+    "executablePath": "/opt/doorman/runtime/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "keepProfileForInspection": false,
+    "stepTimeoutSeconds": 25,
+    "locale": "en-US"
+  },
+  "checks": { "screenshotOcr": "required" },
+  "limits": { "maxActiveRequests": 2 },
+  "ui": { "locale": "en" },
+  "agent": { "name": "Assistant" },
+  "remember": { "enabled": false, "maxAutoPerDay": 10, "deviceDays": 180 },
+  "sites": [
+    {
+      "_comment": "Template: copy it, check the selectors on the real site and adjust. Not a real site.",
+      "id": "example-site",
+      "name": "Example site",
+      "origin": "https://login.example.com",
+      "allowedOrigins": [],
+      "loginPath": "/login",
+      "landingPath": "/my-account",
+      "usernameKind": "rut",
+      "rutFormat": "dots",
+      "allowUsernameInPage": false,
+      "selectors": {
+        "username": "#rut",
+        "password": "#password",
+        "submit": "button[type=submit]",
+        "success": "#welcome",
+        "error": ".error-message",
+        "otp": "#sms-code",
+        "otpSubmit": "#verify"
+      },
+      "sessionCookies": ["SESSIONID"],
+      "actions": {
+        "view-balance": { "path": "/my-account", "extract": { "balance": "#balance" } }
+      }
+    }
+  ]
+}
