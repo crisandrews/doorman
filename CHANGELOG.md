@@ -4,7 +4,7 @@ All notable changes to Doorman are documented here. Doorman follows [Semantic Ve
 
 ## [Unreleased]
 
-Planned as 0.1.0, the first public release. As [RELEASING.md](RELEASING.md) requires, it is tagged after 48 hours on a real install.
+## [0.1.0] — 2026-12-20
 
 ### Why this release matters
 
