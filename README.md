@@ -523,8 +523,9 @@ answer is a request like any other, with `new_site: true` and the link for the o
   can't resolve any host outside the approved ones.
 - **New sites.** The owner is the last check on a new site's address: look-alike domains move from
   "a link that pretends to be the doorman" to "a site the agent proposes". The page shows the exact
-  address in ASCII, every other address and an explicit confirmation, and host-restricted autofill
-  helps. The address check is a point in time: the pin uses the address checked when the browser
+  address in ASCII, every other address and an explicit confirmation. The password manager doesn't
+  help here: on the approval page it matches the doorman's address, which is the same for every
+  site. The address check is a point in time: the pin uses the address checked when the browser
   starts.
 - **Simple flows.** Fixed selectors, and the login form in the main page (not in a cross-origin
   iframe). No captchas: if the site shows one, the sign-in fails; the doorman doesn't solve it and

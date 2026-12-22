@@ -167,8 +167,8 @@ selector makes the sign-in fail; it never sends anything elsewhere.
 - **The owner is the last check on the address.** A registered site was checked by hand before it
   went into the configuration; a new site is checked by the owner on the phone. The page puts the
   exact address first, shows punycode in ASCII, lists every other address and asks for an explicit
-  confirmation, and host-restricted autofill in the password manager helps: if it doesn't offer the
-  password, that is a reason to stop.
+  confirmation. The password manager is no check here: on the approval page it matches the
+  doorman's own address, the same for every site, so it offers the same items for a look-alike.
 - **One address per host, at a point in time.** The pin uses the address checked when the browser
   starts (IPv4 first). A site whose address changes in the middle of a sign-in fails; the next
   request resolves again.
