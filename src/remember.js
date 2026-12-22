@@ -228,6 +228,13 @@ export class Vault {
     this.data.devices = [{ hash, at: this.now() }, ...this.data.devices.filter((d) => d.hash !== hash)].slice(0, MAX_DEVICES);
   }
 
+  // A phone that approved a new site (src/newsites.js) can also open the history, where the added sites are listed.
+  trustDevice(hash) {
+    if (typeof hash !== 'string' || hash.length !== 64) return;
+    this.addDevice(hash);
+    this.save();
+  }
+
   deviceValid(hash) {
     return typeof hash === 'string' && hash.length === 64 && this.data.devices.some((d) => safeEqual(String(d.hash), hash));
   }

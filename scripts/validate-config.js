@@ -15,7 +15,7 @@ try {
   console.log(
     `Agent: ${cfg.agent.name} · page language (ui.locale): ${cfg.ui.locale} · browser language (browser.locale): ${cfg.browser.locale} · preview: ${cfg.approval.preview ? 'yes' : 'no'} · "Remember on this Mac": ${
       cfg.remember.enabled ? `yes (up to ${cfg.remember.maxAutoPerDay} automatic sign-ins per site in 24 h${excluded.length ? `; excluded: ${excluded.join(', ')}` : ''})` : 'no'
-    }`,
+    } · new sites approved from the phone (newSites): ${cfg.newSites.enabled ? `yes (up to ${cfg.newSites.maxPerDay} per 24 h)` : 'no'}`,
   );
 } catch (err) {
   console.error(String(err.message || err));

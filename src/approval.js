@@ -5,8 +5,12 @@
 // binding cookie, a CSRF token per view, Host and Origin checks, and a CSP with no scripts.
 // Also: the site preview before approving, "Remember on this Mac" (src/remember.js), the SMS code link of an
 // automatic sign-in and the history of remembered passwords (/history), which only opens on the phone that approved
-// with "Remember" ticked.
+// with "Remember" ticked (or that approved a new site).
+// A new site (newSites, src/newsites.js): the page says the site isn't in the list, shows its exact address (ASCII)
+// and every other address it will contact, always with the preview, asks for an explicit confirmation of the address
+// and offers no "Remember" (that comes once the site is added). The history lists the added sites and forgets them.
 import crypto from 'node:crypto';
+import { domainToUnicode } from 'node:url';
 import { htmlEscape as h, parseCookies, readBody, randomToken, sha256, safeEqual, DoormanError } from './util.js';
 import { logger } from './log.js';
 import { TERMINAL } from './store.js';
@@ -98,6 +102,12 @@ button.small{width:auto;min-height:44px;padding:8px 16px;font-size:.92rem}
 .error{margin-bottom:16px}.alert,.note-ok{margin-top:12px}
 .note-ok{background:var(--accent-soft);color:var(--accent)}
 .card.notice{background:var(--info-soft);border-color:transparent}.notice p+p{margin-top:8px}
+.card.notice.warn{background:var(--warn-soft)}
+.flag{display:inline-flex;align-items:center;gap:6px;color:var(--warn)}.flag svg{width:16px;height:16px}
+.host-new{background:var(--warn-soft);color:var(--warn)}
+h1.addr{font:700 1.25rem/1.3 var(--mono);word-break:break-all}
+.others{margin-top:14px}.origins{list-style:none;margin:6px 0 0;padding:0}.origins li{margin-top:4px;overflow-wrap:anywhere}
+code{font-family:var(--mono);font-size:.92rem;word-break:break-all}
 .footer{margin:22px 6px 0}
 .list{list-style:none;margin:8px 0 0;padding:0;color:var(--muted);font-size:.88rem}
 .list li{position:relative;margin-top:6px;padding-left:18px}
@@ -178,6 +188,7 @@ const FAIL_STEP = {
   navigation_failed: 2,
   form_action_mismatch: 2,
   field_in_frame: 2,
+  site_address_refused: 2,
   login_timeout: 3,
   login_rejected: 3,
   otp_rejected: 3,
@@ -205,9 +216,11 @@ const FINAL_LOOK = {
   cancelled: ['neutral', 'x'],
 };
 // Previews that are not shown and announce that the sign-in will stop: rendered as an alert.
-const PREVIEW_ALERT = new Set(['origin_mismatch', 'form_action_mismatch', 'field_in_frame']);
+const PREVIEW_ALERT = new Set(['origin_mismatch', 'form_action_mismatch', 'field_in_frame', 'site_address_refused']);
 
-export function createApprovalHandler({ cfg, store, startLogin, publicBase, vault = null }) {
+const hostOf = (origin) => new URL(origin).hostname;
+
+export function createApprovalHandler({ cfg, store, startLogin, publicBase, vault = null, newSites = null }) {
   const tsLogin = cfg.approval.requireTailscaleLogin;
   // Page texts in the configured language (ui.locale), with the agent's name (agent.name).
   const M = messagesFor(cfg.ui?.locale, cfg.agent?.name);
@@ -217,6 +230,9 @@ export function createApprovalHandler({ cfg, store, startLogin, publicBase, vaul
   const dateFmt = new Intl.DateTimeFormat(M.dateLocale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const fmtDate = (ms) => (ms ? dateFmt.format(new Date(ms)) : '—');
   const fieldText = (site) => M.fields[site?.usernameKind || 'text'] || M.fields.text;
+  const findSite = (id) => cfg.sites.get(id) || newSites?.learned.get(id) || null;
+  // A new site is named by its address, not by the name the agent gave it.
+  const displayName = (req) => (req.proposal ? hostOf(req.site.origin) : req.site.name);
 
   // ---- Page parts ----------------------------------------------------------------------------
 
@@ -255,7 +271,7 @@ ${refresh ? `<meta http-equiv="refresh" content="${h(refresh)}">` : ''}
     const host = req.shots?.preview?.host;
     const [cls, ic, addr, note] = host
       ? ['host-verified', 'lock', host, M.verified]
-      : ['host-registered', 'globe', new URL(req.site.origin).host, M.registered];
+      : ['host-registered', 'globe', new URL(req.site.origin).host, req.site.source === 'learned' ? M.learnedSite : M.registered];
     return `<div class="host ${cls}"><span class="host-icon">${icon(ic)}</span><p class="host-note">${h(note)}</p><p class="host-addr">${h(addr)}</p></div>`;
   }
 
@@ -269,18 +285,48 @@ ${refresh ? `<meta http-equiv="refresh" content="${h(refresh)}">` : ''}
     return `<dl class="facts">${rows.map(([k, v]) => `<div><dt>${h(k)}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>`;
   }
 
+  // A host with international characters (punycode "xn--"): how it reads, with a warning (look-alike sites use them).
+  function idnHtml(host) {
+    if (!host.split('.').some((label) => label.startsWith('xn--'))) return '';
+    const unicode = (domainToUnicode(host) || host).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD');
+    return `<p class="alert">${h(M.idnNote(unicode))}</p>`;
+  }
+
+  // A new site: its exact address is the title (not the name the agent gave it), and every other address it will
+  // contact is listed. If it was already added and its definition changed, the previous address too.
+  function newSiteCard(req, { pending }) {
+    const site = req.site;
+    const host = hostOf(site.origin);
+    const [before, after] = M.asksNew;
+    const others = site.allowedOrigins.filter((o) => o !== site.origin);
+    const othersHtml = others.length
+      ? `<ul class="origins">${others.map((o) => `<li><code>${h(o)}</code>${idnHtml(hostOf(o))}</li>`).join('')}</ul>`
+      : `<p class="meta">${h(M.noOtherOrigins)}</p>`;
+    const prev = req.proposal.previousOrigin && req.proposal.previousOrigin !== site.origin
+      ? `<div class="others"><p class="label">${h(M.previousOrigin)}</p><p><code>${h(req.proposal.previousOrigin)}</code></p></div>`
+      : '';
+    return `<section class="card newsite"><p class="eyebrow flag">${icon('alert')}${h(M.newSiteEyebrow)}</p>
+<p class="who">${h(before)}<b>${h(M.Agent)}</b>${h(after)}</p><h1 class="site addr">${h(host)}</h1>
+<p class="meta">${h(M.nameGiven)}: ${h(site.name)}</p>${idnHtml(host)}
+<div class="host host-new"><span class="host-icon">${icon('globe')}</span><p class="host-note">${h(M.exactAddress)}</p><p class="host-addr">${h(site.origin)}</p></div>
+<div class="others"><p class="label">${h(M.otherOrigins)}</p>${othersHtml}</div>${prev}${reasonLine(req)}
+${factsHtml(req, { pending })}</section>
+<section class="card notice warn"><p>${h(req.proposal.changed ? M.newSiteChanged : M.newSiteNotice)}</p></section>`;
+  }
+
   // Who is asking, for which site and at which address.
   function siteCard(req, { pending = true } = {}) {
+    if (req.proposal) return newSiteCard(req, { pending });
     const [before, after] = req.auto ? M.asksAuto : M.asks;
     return `<section class="card"><p class="who">${h(before)}<b>${h(M.Agent)}</b>${h(after)}</p><h1 class="site">${h(req.site.name)}</h1>${hostLine(req)}${reasonLine(req)}
 ${factsHtml(req, { pending })}</section>`;
   }
 
   function previewHtml(req) {
-    if (!cfg.approval.preview) return '';
+    if (!cfg.approval.preview && !req.proposal) return '';
     const p = req.shots?.preview;
     if (p?.jpeg) {
-      return `<figure class="card"><figcaption class="eyebrow">${h(M.previewNow)}</figcaption><img class="shot" alt="${h(M.previewAlt(req.site.name))}" src="data:image/jpeg;base64,${p.jpeg.toString('base64')}">
+      return `<figure class="card"><figcaption class="eyebrow">${h(M.previewNow)}</figcaption><img class="shot" alt="${h(M.previewAlt(displayName(req)))}" src="data:image/jpeg;base64,${p.jpeg.toString('base64')}">
 <p class="meta">${h(M.previewCaption)}</p></figure>`;
     }
     if (p?.omitted) {
@@ -290,8 +336,9 @@ ${factsHtml(req, { pending })}</section>`;
     return `<section class="card"><p class="eyebrow">${h(M.previewTitle)}</p><p class="meta">${h(M.previewSlow)}</p></section>`;
   }
 
+  // Never for a new site: "Remember" comes once the owner approved it and it was added.
   function rememberAllowed(req) {
-    return rememberOn && req.site.remember && !req.auto;
+    return rememberOn && req.site.remember && !req.auto && !req.proposal;
   }
 
   // A password is already remembered, but this time approval is needed (daily limit, or the last automatic one failed).
@@ -314,14 +361,18 @@ ${factsHtml(req, { pending })}</section>`;
     const remember = withRemember
       ? `\n<label class="remember" for="remember"><input id="remember" name="remember" type="checkbox" value="1"><span><b>${h(M.rememberTitle)}</b><span class="meta">${h(M.rememberText)}</span></span></label>`
       : '';
-    const notes = [M.ifApproveBrowser, withRemember ? M.ifApproveForgetRemember : M.ifApproveForgetOnce, M.ifApproveSteps];
+    // A new site: the owner confirms its address explicitly (the browser requires the box, and so does the doorman).
+    const confirm = req.proposal
+      ? `\n<label class="remember confirm" for="confirm_new_site"><input id="confirm_new_site" name="confirm_new_site" type="checkbox" value="1" required><span><b>${h(M.confirmNewSite(hostOf(req.site.origin)))}</b><span class="meta">${h(M.confirmNewSiteText)}</span></span></label>`
+      : '';
+    const notes = [M.ifApproveBrowser, withRemember ? M.ifApproveForgetRemember : M.ifApproveForgetOnce, ...(req.proposal ? [M.ifApproveNewSite] : []), M.ifApproveSteps];
     return `${siteCard(req)}${autoSkippedNote(req)}${previewHtml(req)}
 <form method="post" action="/a/${h(token)}" class="card">
 <input type="hidden" name="csrf" value="${h(csrf)}">${error ? `\n<p class="error" id="credentials-error" role="alert">${h(error)}</p>` : ''}
 <div class="field"><label for="username">${h(text.label)}</label>${text.hint ? `\n<p class="hint">${h(text.hint)}</p>` : ''}
 <input id="username" name="username" ${attrsHtml(attrs)} ${NO_AUTOCORRECT} maxlength="256" required></div>
 <div class="field"><label for="password">${h(M.password)}</label>
-<input id="password" name="password" type="password" autocomplete="current-password" ${NO_AUTOCORRECT} maxlength="256" required></div>${remember}
+<input id="password" name="password" type="password" autocomplete="current-password" ${NO_AUTOCORRECT} maxlength="256" required></div>${confirm}${remember}
 <button id="approve" type="submit">${h(M.approve)}</button>
 </form>
 <form method="post" action="/a/${h(token)}/reject" class="standalone"><input type="hidden" name="csrf" value="${h(csrf)}">
@@ -346,7 +397,7 @@ ${factsHtml(req, { pending })}</section>`;
   function stepsHtml(req) {
     const labels = [
       req.auto ? M.stepRemembered : M.stepApproved,
-      M.stepOpening(req.site.name),
+      M.stepOpening(displayName(req)),
       M.stepSigningIn,
       M.stepChecking,
       req.mode === 'action' ? M.stepAction : M.stepHandoff,
@@ -382,7 +433,7 @@ ${factsHtml(req, { pending })}</section>`;
       const shot = req.shots?.[kind];
       if (!shot) continue;
       if (shot.jpeg) {
-        out += `<figure class="card"><figcaption class="label">${h(title)}</figcaption><img class="shot" alt="${h(`${title} (${req.site.name})`)}" src="data:image/jpeg;base64,${shot.jpeg.toString('base64')}"></figure>`;
+        out += `<figure class="card"><figcaption class="label">${h(title)}</figcaption><img class="shot" alt="${h(`${title} (${displayName(req)})`)}" src="data:image/jpeg;base64,${shot.jpeg.toString('base64')}"></figure>`;
       } else {
         out += `<section class="card"><p class="label">${h(title)}</p><p class="meta">${h(M.shotOmitted[shot.omitted] || M.shotUnavailable)}</p></section>`;
       }
@@ -413,7 +464,10 @@ ${factsHtml(req, { pending })}</section>`;
     const reason = why ? `<p class="why">${h(why)}</p>` : '';
     const codeLine = code ? `<p class="reason-code">${h(M.reasonCode)}: <code>${h(code)}</code></p>` : '';
     let extra = '';
-    if (ok && req.result?.remembered) {
+    if (ok && req.result?.learned) {
+      const link = vault ? `<p><a class="link" href="/history">${h(M.learnedLink)}</a></p>` : '';
+      extra = `<section class="card notice"><p><b>${h(M.learnedTitle)}</b> ${h(M.learnedText(req.site.id))}</p>${link}</section>`;
+    } else if (ok && req.result?.remembered) {
       extra = `<section class="card notice"><p><b>${h(M.rememberedTitle)}</b> ${h(M.rememberedText)}</p><p><a class="link" href="/history">${h(M.rememberedLink)}</a></p></section>`;
     } else if (req.auto && req.error?.forgotten) {
       extra = `<section class="card notice"><p>${h(M.forgottenNote)}</p></section>`;
@@ -421,7 +475,7 @@ ${factsHtml(req, { pending })}</section>`;
       extra = `<section class="card notice"><p>${h(M.fallbackNote)}</p></section>`;
     }
     return `${hero({ tone, ic, title, msg, extra: reason + codeLine })}${extra}
-<section class="card"><p class="eyebrow">${h(req.auto ? M.summaryAuto : M.summaryRequest)}</p><p class="site">${h(req.site.name)}</p>${reasonLine(req)}${stepsHtml(req)}${factsHtml(req)}</section>${shotsHtml(req)}`;
+<section class="card"><p class="eyebrow">${h(req.auto ? M.summaryAuto : M.summaryRequest)}</p><p class="site">${h(displayName(req))}</p>${reasonLine(req)}${stepsHtml(req)}${factsHtml(req)}</section>${shotsHtml(req)}`;
   }
 
   // ---- Request helpers ------------------------------------------------------------------------
@@ -535,7 +589,7 @@ ${factsHtml(req, { pending })}</section>`;
     const r = newRender(req, token, (req.expiresAt - Date.now()) / 1000 + cfg.approval.otpTimeoutSeconds + 60);
     if (!r) return deny(res, req, 'too_many_views', 429);
     render(res, status, {
-      title: M.approveTitle(req.site.name),
+      title: M.approveTitle(displayName(req)),
       pill: 'pending',
       body: credentialsForm(req, token, r.csrf, { error }),
       headers: { 'Set-Cookie': r.cookie },
@@ -548,6 +602,16 @@ ${factsHtml(req, { pending })}</section>`;
     const expected = req.renders.get(bindHash);
     if (!expected || !safeEqual(csrf, expected)) return null;
     return bindHash;
+  }
+
+  // The history cookie for the phone that is approving: the same one if it already had a valid one. The doorman keeps
+  // only its hash, and only once the sign-in ends well.
+  function deviceCookie(httpReq, req, headers) {
+    const current = parseCookies(httpReq.headers.cookie).get(DEVICE_COOKIE);
+    const reuse = current && DEVICE_VALUE.test(current) && vault.deviceValid(sha256(current));
+    const secret = reuse ? current : randomToken(32);
+    req.deviceHash = sha256(secret);
+    if (!reuse) headers['Set-Cookie'] = `${DEVICE_COOKIE}=${secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${cfg.remember.deviceDays * 86400}${secure}`;
   }
 
   // POST /a/<token>: credentials. The first valid submission consumes the link.
@@ -569,8 +633,16 @@ ${factsHtml(req, { pending })}</section>`;
     let username = form.get('username') || '';
     const password = form.get('password') || '';
     const wantsRemember = form.get('remember') === '1';
+    const confirmed = form.get('confirm_new_site') === '1';
     form = null;
     if (!username || !password || username.length > 256 || password.length > 256) return deny(res, req, 'bad_credentials_format', 400);
+    // A new site needs the owner's explicit confirmation of its address. Without it the form comes back with a
+    // message: the link isn't spent and what was typed isn't echoed.
+    if (req.proposal && !confirmed) {
+      req.renders.delete(bindHash);
+      logger.info('approval_new_site_unconfirmed', { request_id: req.id });
+      return renderForm(res, req, token, { status: 422, error: M.confirmNewSiteError });
+    }
     // The username is validated and normalized according to its kind (a RUT with or without dots and hyphen). If it
     // isn't valid, the form comes back with a message: the link isn't spent and what was typed isn't echoed.
     const kind = usernameKindOf(req.site);
@@ -588,16 +660,13 @@ ${factsHtml(req, { pending })}</section>`;
       const blob = vault.seal(req.site.id, { username, password });
       if (blob) {
         req.rememberBlob = blob;
-        const current = parseCookies(httpReq.headers.cookie).get(DEVICE_COOKIE);
-        const reuse = current && DEVICE_VALUE.test(current) && vault.deviceValid(sha256(current));
-        const secret = reuse ? current : randomToken(32);
-        req.deviceHash = sha256(secret);
-        if (!reuse) {
-          headers['Set-Cookie'] = `${DEVICE_COOKIE}=${secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${cfg.remember.deviceDays * 86400}${secure}`;
-        }
+        deviceCookie(httpReq, req, headers);
       } else {
         logger.warn('remember_unavailable', { request_id: req.id });
       }
+    } else if (req.proposal && vault) {
+      // The phone that approves a new site can open the history (where the added sites are) if it signs in well.
+      deviceCookie(httpReq, req, headers);
     }
     // Consume: from here on the link doesn't work for anyone else.
     req.ownerBindHash = bindHash;
@@ -618,7 +687,7 @@ ${factsHtml(req, { pending })}</section>`;
     if (state === 'needs_otp') {
       req.otpCsrf = randomToken(32);
       // With the login screenshot: it shows which site the code will be used on.
-      return render(res, 200, { title: M.otpTitle(req.site.name), pill: 'needs_otp', body: otpForm(req, token, req.otpCsrf) + shotsHtml(req) });
+      return render(res, 200, { title: M.otpTitle(displayName(req)), pill: 'needs_otp', body: otpForm(req, token, req.otpCsrf) + shotsHtml(req) });
     }
     if (TERMINAL.has(state)) {
       const [title] = M.final[state] || M.final.failed;
@@ -640,7 +709,7 @@ ${factsHtml(req, { pending })}</section>`;
       const r = newRender(req, token, cfg.approval.otpTimeoutSeconds + 120);
       if (!r) return deny(res, req, 'too_many_views', 429);
       logger.info('approval_view', { request_id: req.id, auto: true });
-      return render(res, 200, { title: M.otpTitle(req.site.name), pill: 'needs_otp', body: otpForm(req, token, r.csrf) + shotsHtml(req), headers: { 'Set-Cookie': r.cookie } });
+      return render(res, 200, { title: M.otpTitle(displayName(req)), pill: 'needs_otp', body: otpForm(req, token, r.csrf) + shotsHtml(req), headers: { 'Set-Cookie': r.cookie } });
     }
     if (isOwner(httpReq, req)) return redirect(res, `/a/${token}/status`);
     return goneFor(res, req);
@@ -701,17 +770,27 @@ ${factsHtml(req, { pending })}</section>`;
   // ---- History of remembered passwords --------------------------------------------------------
 
   function siteName(id) {
-    return cfg.sites.get(id)?.name || id;
+    return findSite(id)?.name || id;
   }
 
   function eventText(e) {
     switch (e.type) {
+      case 'site_proposed':
+        return M.eventProposed(e.origin || '', Array.isArray(e.others) ? e.others.length : 0);
+      case 'site_changed':
+        return M.eventChanged(e.origin || '');
+      case 'site_learned':
+        return M.eventLearned;
+      case 'site_not_learned':
+        return M.eventNotLearned((e.code && M.reasons[e.code]) || M.final[e.state]?.[0] || e.state || '');
+      case 'site_forgotten':
+        return M.eventSiteForgottenBy[e.by] || M.eventForgotten;
       case 'saved':
         return M.eventSaved;
       case 'auto':
         return M.eventAuto;
       case 'auto_failed': {
-        const why = e.code ? (M.reasons[e.code] || e.code).replaceAll('{user}', fieldText(cfg.sites.get(e.site)).noun) : e.state;
+        const why = e.code ? (M.reasons[e.code] || e.code).replaceAll('{user}', fieldText(findSite(e.site)).noun) : e.state;
         return M.eventAutoFailed(why);
       }
       case 'forgotten':
@@ -726,9 +805,12 @@ ${factsHtml(req, { pending })}</section>`;
     historyCsrf.set(device, csrf);
     const sites = vault.list();
     const n = Number(url.searchParams.get('forgotten'));
-    const notice = url.searchParams.has('forgotten')
-      ? `<p class="note-ok" role="status">${h(M.forgotten(Number.isFinite(n) ? n : 0))}</p>`
-      : '';
+    let notice = url.searchParams.has('forgotten') ? `<p class="note-ok" role="status">${h(M.forgotten(Number.isFinite(n) ? n : 0))}</p>` : '';
+    let siteNotice = '';
+    if (url.searchParams.has('site_forgotten')) {
+      siteNotice = `<p class="note-ok" role="status">${h(url.searchParams.get('site_forgotten') === '1' ? M.siteForgotten : M.forgotten(0))}</p>`;
+      notice = '';
+    }
     const forgetForm = (id, label, cls) =>
       `<form method="post" action="/history/forget"${id === '*' ? ' class="all"' : ''}><input type="hidden" name="csrf" value="${h(csrf)}"><input type="hidden" name="site" value="${h(id)}"><button type="submit" class="${cls}" id="forget-${h(id === '*' ? 'all' : id)}">${h(label)}</button></form>`;
     const facts = (rows) => `<dl class="facts">${rows.map(([k, v]) => `<div><dt>${h(k)}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>`;
@@ -742,14 +824,35 @@ ${facts([
 ])}</div>`,
       )
       .join('');
-    const items = vault
-      .history(50)
-      .map((e) => `<li><span class="when">${h(fmtDate(e.at))} · ${h(siteName(e.site))}</span>${h(eventText(e))}</li>`)
-      .join('');
+    // The added sites (newSites), with "Forget site" for each.
+    let learnedCard = '';
+    if (newSites) {
+      const learnedRows = newSites.learned
+        .list()
+        .map(
+          (s) => `<div class="remembered"><div class="remembered-head"><p class="site">${h(s.name)}</p><form method="post" action="/history/forget-site"><input type="hidden" name="csrf" value="${h(csrf)}"><input type="hidden" name="site" value="${h(s.id)}"><button type="submit" class="secondary small" id="forget-site-${h(s.id)}">${h(M.forgetSite)}</button></form></div>
+${facts([
+  [M.exactAddress, s.origin],
+  [M.learnedAdded, fmtDate(s.learnedAt)],
+  [M.historyLastUsed, fmtDate(s.lastUsedAt)],
+])}</div>`,
+        )
+        .join('');
+      learnedCard = `<section class="card"><h1>${h(M.learnedHeading)}</h1>${siteNotice}
+${learnedRows || `<p class="meta">${h(M.learnedEmpty)}</p>`}</section>`;
+    }
+    // Activity: the remembered passwords' and the added sites' (who proposed what and how it ended), newest first.
+    const events = [
+      ...vault.history(50),
+      ...(newSites ? newSites.learned.history(50).map((e) => ({ ...e, type: `site_${e.type}` })) : []),
+    ]
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 50);
+    const items = events.map((e) => `<li><span class="when">${h(fmtDate(e.at))} · ${h(siteName(e.site))}</span>${h(eventText(e))}</li>`).join('');
     render(res, 200, {
       title: M.historyPageTitle,
       body: `<section class="card"><p class="eyebrow">${h(M.historyEyebrow)}</p><h1>${h(M.historyHeading)}</h1>${notice}
-${rows || `<p class="meta">${h(M.historyEmpty)}</p>`}${sites.length > 1 ? forgetForm('*', M.forgetAll, 'secondary') : ''}</section>
+${rows || `<p class="meta">${h(M.historyEmpty)}</p>`}${sites.length > 1 ? forgetForm('*', M.forgetAll, 'secondary') : ''}</section>${learnedCard}
 <section class="card"><p class="eyebrow">${h(M.historyEvents)}</p>${items ? `<ol class="history">${items}</ol>` : `<p class="meta">${h(M.historyNoEvents)}</p>`}</section>
 <p class="meta footer">${h(M.historyNote(cfg.remember.maxAutoPerDay))}</p>`,
     });
@@ -787,6 +890,33 @@ ${rows || `<p class="meta">${h(M.historyEmpty)}</p>`}${sites.length > 1 ? forget
     redirect(res, `/history?forgotten=${n}`);
   }
 
+  // "Forget site" from the history: the added site leaves the list, with its remembered password.
+  async function postForgetSite(httpReq, res) {
+    if (!vault || !newSites) return simplePage(res, 404, M.unavailable, { tone: 'neutral' });
+    const device = deviceOf(httpReq);
+    if (!device) return simplePage(res, 403, M.phoneOnly, { tone: 'neutral', ic: 'lock' });
+    const bad = checkPostHeaders(httpReq);
+    if (bad) return deny(res, null, bad);
+    let form;
+    try {
+      form = await readForm(httpReq);
+    } catch (e) {
+      return deny(res, null, e.code || 'bad_body', e.httpStatus || 400);
+    }
+    const expected = historyCsrf.get(device);
+    if (!expected || !safeEqual(form.get('csrf') || '', expected)) return deny(res, null, 'csrf_mismatch');
+    historyCsrf.delete(device);
+    const site = form.get('site') || '';
+    const valid = SITE_ID.test(site);
+    let n = 0;
+    if (valid && !store.active().some((r) => r.site.id === site) && newSites.learned.forget(site, 'owner')) {
+      n = 1;
+      vault.forget(site, 'site_forgotten');
+    }
+    logger.info('learned_site_forgotten', { site: valid ? site : 'invalid', by: 'owner', forgotten: n });
+    redirect(res, `/history?site_forgotten=${n}`);
+  }
+
   return async function handle(httpReq, res) {
     let route = 'none';
     try {
@@ -810,6 +940,11 @@ ${rows || `<p class="meta">${h(M.historyEmpty)}</p>`}${sites.length > 1 ? forget
       if (url.pathname === '/history/forget') {
         route = 'history_forget';
         if (method === 'POST') return await postForget(httpReq, res);
+        return simplePage(res, 405, M.methodNotAllowed);
+      }
+      if (url.pathname === '/history/forget-site') {
+        route = 'history_forget_site';
+        if (method === 'POST') return await postForgetSite(httpReq, res);
         return simplePage(res, 405, M.methodNotAllowed);
       }
       let match = null;
