@@ -1,5 +1,5 @@
 {
-  "_comment": "Production EXAMPLE. Replace <machine>.<tailnet> and <your-login>@<domain> (the Tailscale login of the phone that approves). Public port: a free one in tailscale serve, outside the ports that allow Funnel (443, 8443, 10000). agent.name is how the agent is named on the approval page. ui.locale is the language of the doorman's pages: \"en\" (default) or \"es\". browser.locale is the language the doorman's Chrome presents to the sites while it signs in (default \"en-US\"; for example \"es-CL\"). remember: \"Remember on this Mac\", off by default (see the README, \"Remembered logins\"). Register the real sites afterwards, with their selectors checked by hand. Never put passwords here.",
+  "_comment": "Production EXAMPLE. Replace <machine>.<tailnet> and <your-login>@<domain> (the Tailscale login of the phone that approves). Public port: a free one in tailscale serve, outside the ports that allow Funnel (443, 8443, 10000). agent.name is how the agent is named on the approval page. ui.locale is the language of the doorman's pages: \"en\" (default) or \"es\". browser.locale is the language the doorman's Chrome presents to the sites while it signs in (default \"en-US\"; for example \"es-CL\"). remember: \"Remember on this Mac\", off by default (see the README, \"Remembered logins\"). newSites: sites the owner adds from the phone (the agent proposes one, the owner approves its exact address), off by default (see docs/new-sites.md). Register the real sites afterwards, with their selectors checked by hand. Never put passwords here.",
   "dataDir": "/var/doorman/data",
   "agentTokenFile": "/opt/doorman/agent-token",
   "api": { "host": "127.0.0.1", "port": 8711 },
@@ -26,6 +26,7 @@
   "ui": { "locale": "en" },
   "agent": { "name": "Assistant" },
   "remember": { "enabled": false, "maxAutoPerDay": 10, "deviceDays": 180 },
+  "newSites": { "enabled": false, "maxPerDay": 5 },
   "sites": [
     {
       "_comment": "Template: copy it, check the selectors on the real site and adjust. Not a real site.",

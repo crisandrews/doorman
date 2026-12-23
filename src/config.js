@@ -1,5 +1,7 @@
 // Loads and validates the configuration and the site registry. Only the sites registered here can
-// receive credentials: the agent can never pass an arbitrary URL.
+// receive credentials: the agent can never pass an arbitrary URL. The one exception is opt-in (newSites.enabled): the
+// agent may propose a site definition, which the owner approves on the phone and the doorman then keeps in its data
+// directory, never here (src/newsites.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { isLoopbackHost } from './util.js';
@@ -178,6 +180,8 @@ export function loadConfig(file) {
     agent: { name: null, ...(raw.agent || {}) },
     // "Remember on this Mac": off unless the configuration turns it on. See src/remember.js.
     remember: { enabled: false, maxAutoPerDay: 10, deviceDays: 180, ...(raw.remember || {}) },
+    // Sites the owner adds from the phone: off unless the configuration turns it on. See src/newsites.js.
+    newSites: { enabled: false, maxPerDay: 5, ...(raw.newSites || {}) },
     target: { cdpUrl: null, denyPorts: [], ...(raw.target || {}) },
     // browser.locale: language of the doorman's own Chrome while it signs in (navigator.language and Accept-Language).
     browser: {
@@ -218,6 +222,8 @@ export function loadConfig(file) {
   if (typeof cfg.remember.enabled !== 'boolean') fail('remember.enabled must be true or false');
   if (!intIn(cfg.remember.maxAutoPerDay, 1, 50)) fail('remember.maxAutoPerDay: integer from 1 to 50');
   if (!intIn(cfg.remember.deviceDays, 1, 400)) fail('remember.deviceDays: integer from 1 to 400');
+  if (typeof cfg.newSites.enabled !== 'boolean') fail('newSites.enabled must be true or false');
+  if (!intIn(cfg.newSites.maxPerDay, 1, 20)) fail('newSites.maxPerDay: integer from 1 to 20');
   const badLocale = () => fail('browser.locale: must be a language tag such as "en-US" or "es-CL"');
   if (typeof cfg.browser.locale !== 'string' || !BROWSER_LOCALE.test(cfg.browser.locale)) badLocale();
   try {

@@ -20,7 +20,8 @@ export class RequestStore {
 
   // auto: a sign-in with the remembered password, without approval. It has no link when created; if the site asks
   // for an SMS code, one is issued (issueLink) so the owner can type it.
-  create({ site, mode, action, ttlSeconds, reason, auto = false }) {
+  // proposal: a new site the agent proposed ({ def, hash, changed, previousOrigin }); see src/newsites.js.
+  create({ site, mode, action, ttlSeconds, reason, auto = false, proposal = null }) {
     const token = auto ? null : randomToken(32);
     const now = Date.now();
     const req = {
@@ -30,6 +31,7 @@ export class RequestStore {
       action: action || null,
       reason: reason || null, // why the agent is asking (its own text; shown escaped)
       auto,
+      proposal,
       tokenHash: token ? sha256(token) : null,
       linkToken: null, // auto: the code link, only while waiting for it (the API gives it to the agent)
       createdAt: now,
@@ -182,6 +184,8 @@ export function publicView(req) {
     reason: req.reason,
     // true: the doorman signs in with the remembered password, without asking for approval. The agent must tell the owner.
     auto: req.auto,
+    // true: a site that isn't in the list yet; the owner approves its address and, if it signs in, it is added.
+    new_site: Boolean(req.proposal),
     created_at: new Date(req.createdAt).toISOString(),
     expires_at: new Date(req.expiresAt).toISOString(),
     result: req.result || null,

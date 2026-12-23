@@ -2,12 +2,14 @@
 import crypto from 'node:crypto';
 
 export class DoormanError extends Error {
-  // `code` is a stable identifier WITHOUT sensitive data: it is the only thing that gets logged.
-  constructor(code, httpStatus = 400) {
+  // `code` is a stable identifier WITHOUT sensitive data: it is the only thing that gets logged. `extra`: optional
+  // details for the agent's response (a reason code, a host), never secrets.
+  constructor(code, httpStatus = 400, extra = null) {
     super(code);
     this.name = 'DoormanError';
     this.code = code;
     this.httpStatus = httpStatus;
+    this.extra = extra;
   }
 }
 

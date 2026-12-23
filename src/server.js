@@ -13,9 +13,15 @@ import { createApprovalHandler } from './approval.js';
 import { runLogin, runPreview } from './login.js';
 import { ocrAvailable } from './ocr.js';
 import { Vault, finishRemember } from './remember.js';
+import { createNewSites, finishNewSite } from './newsites.js';
 
 scrubDebugEnv();
 process.umask(0o077);
+
+// Test suite only: lets a proposed site be the local fake site (loopback, http, any port). The production install
+// never sets it.
+const testLoopbackSites = process.env.DOORMAN_TEST_ALLOW_LOOPBACK_SITES === '1';
+delete process.env.DOORMAN_TEST_ALLOW_LOOPBACK_SITES;
 
 const configPath = process.env.DOORMAN_CONFIG || process.argv[2];
 if (!configPath) {
@@ -49,28 +55,70 @@ const store = new RequestStore(cfg);
 const runners = new Set();
 let apiBaseUrl = null;
 let approvalBaseUrl = null;
+let approvalLocalUrl = null;
 
 // "Remember on this Mac" (off unless remember.enabled): an encrypted vault in dataDir/remembered.
 const vault = cfg.remember.enabled ? new Vault({ dir: path.join(cfg.dataDir, 'remembered'), maxAutoPerDay: cfg.remember.maxAutoPerDay }) : null;
-if (vault) store.beforeFinish = (req, state, extra) => finishRemember(vault, req, state, extra);
+
+// The doorman's own addresses, which a new site can never be: the public name of the approval page and the loopback
+// ports of the API, the approval page and the agent's Chrome.
+function ownHosts() {
+  const names = new Set();
+  const hostPorts = new Set();
+  if (cfg.approval.publicBaseUrl) names.add(new URL(cfg.approval.publicBaseUrl).hostname.toLowerCase());
+  for (const h of cfg.approval.allowedHosts || []) {
+    try {
+      names.add(new URL(`http://${h}`).hostname.toLowerCase());
+    } catch {
+      // not a host: ignored
+    }
+  }
+  for (const base of [apiBaseUrl, approvalLocalUrl, cfg.target.cdpUrl]) {
+    if (!base) continue;
+    const port = new URL(base).port;
+    for (const host of ['127.0.0.1', 'localhost', '[::1]']) hostPorts.add(`${host}:${port}`);
+  }
+  return { names: [...names], hostPorts: [...hostPorts] };
+}
+
+// Sites the owner adds from the phone (off unless newSites.enabled): saved in dataDir/sites. See src/newsites.js.
+const newSites = cfg.newSites.enabled
+  ? createNewSites({ cfg, dir: path.join(cfg.dataDir, 'sites'), allowLoopback: testLoopbackSites, own: ownHosts })
+  : null;
+
+if (vault || newSites) {
+  store.beforeFinish = (req, state, extra) => {
+    if (newSites) {
+      try {
+        finishNewSite(newSites, vault, req, state, extra);
+      } catch (err) {
+        logger.error('new_site_finish_error', { request_id: req.id, err: { name: err?.name } });
+      }
+    }
+    if (vault) finishRemember(vault, req, state, extra);
+  };
+}
 
 function track(p) {
   runners.add(p);
   p.finally(() => runners.delete(p));
 }
 
+const guard = newSites?.guard || null;
+
 function startLogin(req, creds) {
-  track(runLogin({ req, store, cfg, creds }).catch(() => {}));
+  track(runLogin({ req, store, cfg, creds, guard }).catch(() => {}));
 }
 
+// A new site always gets the preview: it is part of what the owner checks before approving it.
 function startPreview(req) {
-  if (cfg.approval.preview) track(runPreview({ req, cfg }).catch(() => {}));
+  if (cfg.approval.preview || req.proposal) track(runPreview({ req, cfg, guard }).catch(() => {}));
 }
 
 const apiServer = http.createServer(
-  createApiHandler({ cfg, store, agentToken, approvalBase: () => approvalBaseUrl, apiBase: () => apiBaseUrl, vault, startLogin, startPreview }),
+  createApiHandler({ cfg, store, agentToken, approvalBase: () => approvalBaseUrl, apiBase: () => apiBaseUrl, vault, startLogin, startPreview, newSites }),
 );
-const approvalServer = http.createServer(createApprovalHandler({ cfg, store, startLogin, publicBase: () => approvalBaseUrl, vault }));
+const approvalServer = http.createServer(createApprovalHandler({ cfg, store, startLogin, publicBase: () => approvalBaseUrl, vault, newSites }));
 for (const s of [apiServer, approvalServer]) {
   s.headersTimeout = 20000;
   s.requestTimeout = 30000;
@@ -86,7 +134,8 @@ function listen(server, host, port) {
 const apiPort = await listen(apiServer, cfg.api.host, cfg.api.port);
 const approvalPort = await listen(approvalServer, cfg.approval.host, cfg.approval.port);
 apiBaseUrl = `http://127.0.0.1:${apiPort}`;
-approvalBaseUrl = cfg.approval.publicBaseUrl ? cfg.approval.publicBaseUrl.replace(/\/$/, '') : `http://127.0.0.1:${approvalPort}`;
+approvalLocalUrl = `http://127.0.0.1:${approvalPort}`;
+approvalBaseUrl = cfg.approval.publicBaseUrl ? cfg.approval.publicBaseUrl.replace(/\/$/, '') : approvalLocalUrl;
 
 logger.info('listening', {
   api: apiBaseUrl,
@@ -95,10 +144,13 @@ logger.info('listening', {
   sites: [...cfg.sites.keys()],
   ocr: ocrAvailable(),
   remember: Boolean(vault),
+  new_sites: newSites ? { per_day: newSites.maxPerDay, learned: newSites.learned.all().map((s) => s.id) } : false,
   preview: cfg.approval.preview,
   target: cfg.target.cdpUrl ? new URL(cfg.target.cdpUrl).host : null,
   pid: process.pid,
 });
+
+if (newSites && testLoopbackSites) logger.warn('new_sites_test_loopback', { note: 'test suite only: new sites may be on loopback' });
 
 let shuttingDown = false;
 async function shutdown(signal) {

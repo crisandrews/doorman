@@ -15,6 +15,11 @@ stored encrypted inside the doorman, and later sign-ins to that site happen on t
 approval, within a daily cap and with a history that only the owner can open. The agent never
 sees that password either.
 
+Also optional: **new sites approved from the phone**. The agent proposes a site that isn't in the
+list, the approval page shows it as new with its exact address, and if the owner confirms it and the
+sign-in ends well, the doorman adds it to its own list. No configuration change or `sudo` per site.
+See [docs/new-sites.md](docs/new-sites.md).
+
 ## Threat model
 
 - **The agent is not trusted with credentials.** It may be confused, prompt-injected or
@@ -26,7 +31,10 @@ sees that password either.
   is expected to report each one, and they are recorded in a history the agent cannot erase.
 - **Registered sites only.** The agent names a site by id, never by URL. The doorman types
   credentials only into the exact origin registered for that site and blocks every request to any
-  other origin while it signs in.
+  other origin while it signs in. With `newSites.enabled` (off by default), the agent may also
+  propose a site definition: it is the only place an address comes from the agent, the owner sees
+  that address on the phone and confirms it explicitly, and public-address checks and a pinned
+  browser apply (see [New sites](#new-sites)). Only a sign-in that ends well adds it to the list.
 - **Separate macOS users in production.** The service runs as a hidden user (`_doorman`), from
   root-owned code and a root-owned runtime, with data only that user can read. The agent runs as
   another user and cannot read the doorman's files or drive its browser. In development everything
@@ -100,10 +108,19 @@ they are not shown and the page says why.
 sign-in, nobody is on the approval page: the agent receives `otp_url`, a link it sends to the owner
 so they can type the code. That link works once, and the first browser that opens it is bound to it.
 
+**A new site** (with `newSites.enabled`). Instead of a site id, the agent sends a site definition
+(`new_site`). The page then says **New site**: the title is the exact address in ASCII (punycode
+shown as such, with how it reads below and a warning), followed by the name the agent gave it, every
+other address the sign-in will contact and the preview, which is always shown. The owner must tick
+"I checked it: `<host>` is the right site"; without it the form comes back (422) and the link isn't
+used up. There is no "Remember" box yet. If the sign-in ends well, the site is added and the final
+page says so; later requests use its id and get the ordinary page.
+
 ## Security properties
 
 - **Registered sites only.** The agent passes an id (`fake-bank`), never a URL. A URL, a look-alike
-  domain or an unknown id → `404 site_not_registered`.
+  domain or an unknown id → `404 site_not_registered`. The one exception is a new-site proposal,
+  which is off by default.
 - **Fixed origin.** Before typing, the doorman checks that the page and the form's `action` (and the
   button's `formaction`) belong to the registered origin. Every network request to another origin
   is blocked (`context.route` + `routeWebSocket`). If a blocked request carried the password, the
@@ -139,6 +156,33 @@ so they can type the code. That link works once, and the first browser that open
   opens its own tab in the target Chrome, answers the navigation with a response fabricated by CDP
   (no network, none of the site's JavaScript), writes with `DOMStorage`, verifies and closes the
   tab. Values are never logged or printed, only names.
+
+### New sites
+
+Off by default (`newSites.enabled`). On top of everything above, a proposed or learned site gets:
+
+- **Its address checked by the owner.** The approval page puts the exact origin first, lists every
+  other origin and requires an explicit confirmation, checked on the server too.
+- **Public addresses only.** https on the default port and a DNS name: no IP literals, `localhost`,
+  single-label names, special-use or private suffixes (`.local`, `.internal`, `.lan`, `.ts.net`…) or
+  the doorman's own host. Every host must resolve only to public addresses: checked when the
+  request arrives, before the doorman's Chrome starts and right before typing.
+- **A pinned browser.** The doorman's Chrome maps each host to the address it just checked
+  (`--host-resolver-rules`) and can't resolve any other name, so a redirect to another host reaches
+  nothing (not even the GET the network filter can't intercept).
+- **A strict definition.** The configuration's own validator, only its keys, plain CSS selectors
+  (no Playwright engines or `>>`), a one-line name and at most 8 other origins.
+- **Registered sites first.** A proposal can't reuse a registered id or origin; a learned site that
+  collides with one added later is ignored.
+- **Approval again on any change.** A learned definition that changes is a new-site request again;
+  if the owner doesn't approve it, the saved one stays.
+- **A daily cap and a history** of who proposed what and how it ended, in `learned.json` and the
+  log. "Remember" only once the site is learned; learning a site forgets any password remembered
+  under its id.
+
+Learned sites live in `dataDir/sites/learned.json` (700/600, owned by the service user), never in the
+configuration. The owner forgets one from `/history` ("Forget site") and the agent with
+`POST /v1/sites/<id>/forget_site`. Details: [docs/new-sites.md](docs/new-sites.md).
 
 ## Remembered logins
 
@@ -208,6 +252,9 @@ DOORMAN_CONFIG=path/to/config.json DOORMAN_AGENT_TOKEN=<token> npm start
 Without `approval.publicBaseUrl`, the approval page is `http://127.0.0.1:8712`. Keep real
 configurations as `config/*.local.json`: git ignores them.
 
+The `07-new-sites` suite starts the doorman with `DOORMAN_TEST_ALLOW_LOOPBACK_SITES=1`, which lets
+new sites use the fake site on loopback. Never set it outside the tests: it is logged as a warning.
+
 ### Tests
 
 The suites run one at a time (`--test-concurrency=1`); don't start two runs at once. They bring up
@@ -222,11 +269,12 @@ assertions say where the canary appeared, never its value.
 | File | What it shows |
 |---|---|
 | `01-unit` | The detector finds the raw password and its forms in URLs (also normalized, `%27`), forms, serialized HTML, numeric entities, JSON `\uXXXX`, base64 in all 3 alignments (UTF-8 and Latin-1), hex, UTF-16LE and RUTs with or without dots, with no false positives on random noise. The OCR matcher tolerates confusable characters. The logger suppresses secrets. The configuration rejects http outside loopback, public binds, the agent Chrome's port and unreplaced placeholders, and validates `agent.name`, `approval.preview`, `browser.locale`, `remember.*` and per-site `remember`. RUTs: any input format is accepted, the check digit is verified and every format the doorman types is one the detector looks for. Username kinds: normalization and read-back. **Vault:** per-site encryption (another site or tampered data won't open), 700/600, no canary on disk, survives a restart; the 24-hour cap; approval after a failed automatic sign-in; what is saved, forgotten or sent to approval depending on how each sign-in ended; a damaged file or an invalid key neither crashes the service nor gets overwritten |
-| `02-approval` | Bearer token and Host checks on the API. Unregistered sites, URLs and the look-alike are refused. The form has the right `autocomplete` and no "Remember" box when the feature is off. **Preview:** the form shows the site's login page (checked by OCR) and the verified address without sending anything to the site; a site that leads to another origin gets a warning and no screenshot; with a slow site the form waits at most ~4 s. CSRF, binding cookie, Origin (`evil` and `null`), Content-Type and Host are enforced. **Expired link → 410** (GET and POST). **Reused link → 410** (same browser, another browser, an old form), with exactly one sign-in on the site. A link preview doesn't burn the link. Rejecting from the phone. The temporary profile is deleted. **Invalid RUT → 422** with a fresh form, without using up the link, without echoing what was typed and without reaching the site; the same RUT without dots or hyphen gets in. The progress page answers in under 4 s with the steps and finally shows the login screenshot (OCR: it is the site and has no canary); the API carries no screenshots. `reason` is escaped and 400 unless it is a single line of up to 140 characters. A site with an email username: a `type=email`/`inputmode=email` field, and an invalid address → 422 without using up the link |
+| `02-approval` | Bearer token and Host checks on the API. Unregistered sites, URLs and the look-alike are refused. The form has the right `autocomplete` and no "Remember" box when the feature is off. **Preview:** the form shows the site's login page (checked by OCR) and the verified address without sending anything to the site; a site that leads to another origin gets a warning and no screenshot; with a slow site the form waits at most ~4 s. CSRF, binding cookie, Origin (`evil` and `null`), Content-Type and Host are enforced. **Expired link → 410** (GET and POST). **Reused link → 410** (same browser, another browser, an old form), with exactly one sign-in on the site. A link preview doesn't burn the link. Rejecting from the phone. The temporary profile is deleted. **Invalid RUT → 422** with a fresh form, without using up the link, without echoing what was typed and without reaching the site; the same RUT without dots or hyphen gets in. The progress page answers in under 4 s with the steps and finally shows the login screenshot (OCR: it is the site and has no canary); the API carries no screenshots. `reason` is escaped and 400 unless it is a single line of up to 140 characters. A site with an email username: a `type=email`/`inputmode=email` field, and an invalid address → 422 without using up the link. With `newSites` off, a proposed site → `403 new_sites_disabled` |
 | `03-e2e` | **Sign-in with an SMS step** (a real browser on the phone, `one-time-code`) and without one. While it waits for the code, the doorman's Chrome uses a pipe, with no `--remote-debugging-port` and no listening TCP sockets (`lsof`). The target Chrome receives **only** the session cookie (`HttpOnly`) and reaches the protected page. The canary does not appear in the target's DOM, text, inputs, localStorage, sessionStorage, URL, cookies or OCR'd screenshot, with a positive control proving the OCR detects it when it is on screen. Wrong password → nothing delivered. Plan B returns the result without cookies. No trace of the canary or the SMS code in stdout, stderr, the log or the API and approval responses, **with `DEBUG=pw:*` set**, nor in any doorman file, including copies of the live profile, nor screenshots on disk, nor in the target Chrome's profile or output. **Screenshots:** steps and login screenshot on the phone without the canary; wrong password → a ✗ step, the reason and a screenshot of where it stopped; a sign-in that doesn't finish → that screenshot is withheld because the RUT is visible. **Strict RUT fields** and **read-back** against site input masks; fields that truncate the RUT or the password → `input_mismatch` without sending anything to the site |
 | `04-attacks` | **Look-alike page** via redirect → `origin_mismatch` without typing. A form that submits to another origin → `form_action_mismatch`. A script that exfiltrates (beacon, fetch, image, WebSocket) → blocked and the session is not delivered. Sites leaking into hidden DOM, the URL, localStorage (base64), sessionStorage, a cookie and a **canvas** (visible only in the screenshot) → `blocked` and zero cookies in the target |
 | `05-storage` | A session in `localStorage` (a single-page app with a Bearer token): only the registered key reaches the target Chrome and the app gets in without a cookie. The token does not appear in stdout, stderr, the log, the API, the approval page or the doorman's files. `sessionLocalStorage` validation |
 | `06-remember` | Without ticking "Remember" nothing is stored. Ticked: stored encrypted (700/600, no canary) and the phone gets the history cookie. **Automatic sign-in:** no link, the session arrives and the agent never sees the password. The history opens only with the phone's cookie (403 without it or with a forged one, 421 with a foreign Host) and still works after a restart. **Daily cap** (`auto_skipped`). **Changed password:** the site rejects it only once, the doorman forgets it and asks for approval again. **SMS code during an automatic sign-in:** `otp_url`, another browser → 403, the code goes through and the link can't be used twice. "Forget" from the history page (CSRF) and from the API. An opted-out site: no checkbox, and `remember=1` is ignored. Neither the canary nor any link in outputs, responses or files; the vault holds nothing in the clear |
+| `07-new-sites` | **Addresses:** https, default port, IP literals in any notation, local and special-use names, the doorman's own host, and DNS answers that include a private, shared, loopback or link-local address (IPv4 inside IPv6 too), unresolvable or slow names. The pinning rules. **Definitions:** unknown keys, Playwright engines and `>>` in selectors, the name, at most 8 origins, default autocomplete selectors, a stable hash. Registered ids and origins win; the learned list survives a restart (700/600), the 24-hour cap, history, forget, a damaged file. **With the service:** refusals over the API; the approval page (New site, exact address, other addresses, preview, required confirmation, no "Remember"); without the confirmation → 422 and the link isn't used up; approved → only the listed cookie arrives and the site is added; later by id with an ordinary page; a changed definition asks again and, rejected, the saved one stays; a new site that redirects to another host reaches nothing there (pinned Chrome); history and "Forget site" from the phone (CSRF, cookie) and from the API; the daily cap; no canary in outputs, responses or files |
 
 Known intermittent failures, unrelated to the doorman's code:
 
@@ -273,10 +321,12 @@ the approval page reachable only from the tailnet.
    (`approval.requireTailscaleLogin`) arrive as expected.
 4. **Password manager:** add the doorman's URL to each registered site's item, with autofill
    restricted to that exact host. Check that it fills in the form and that the phone offers the SMS
-   code (`one-time-code`).
+   code (`one-time-code`). With `newSites.enabled`, do the same for each site you approve from the
+   phone.
 5. **The agent:** give it a `login_request(site, reason)` tool that uses `scripts/agent-client.js`
    and the token. It sends `approval_url` to the owner, waits for `delivered` and opens
    `landing_url`. For an automatic sign-in it tells the owner and, if `otp_url` shows up, sends it.
+   With `newSites.enabled`, it can also propose a site the owner asked for (`propose`).
 6. **Leak tests in production** (recommended): look for a canary in transcripts, the clipboard and
    screenshots, and try attacks from the agent's account: CDP against the doorman's Chrome, `lldb`,
    `screencapture`, reading `/var/doorman`, a fake page and changes to `tailscale serve`.
@@ -295,7 +345,7 @@ prints a summary.
 
 | Key | Default | What it does |
 |---|---|---|
-| `dataDir` | `./data` (next to the config file) | Logs, temporary Chrome profiles and remembered passwords |
+| `dataDir` | `./data` (next to the config file) | Logs, temporary Chrome profiles, remembered passwords and the sites added from the phone |
 | `agentTokenFile` | none | File with the agent token (or `DOORMAN_AGENT_TOKEN`; at least 32 characters) |
 | `api.host` / `api.port` | `127.0.0.1` / `8711` | The agent's API. Loopback only |
 | `approval.host` / `approval.port` | `127.0.0.1` / `8712` | The approval page. Loopback only |
@@ -321,8 +371,10 @@ prints a summary.
 | `remember.enabled` | `false` | Offers "Remember on this Mac" |
 | `remember.maxAutoPerDay` | `10` | Automatic sign-ins per site in 24 hours (1 to 50) |
 | `remember.deviceDays` | `180` | Lifetime in days of the history cookie on the phone (1 to 400) |
+| `newSites.enabled` | `false` | Lets the agent propose sites that aren't in the configuration; the owner approves each one from the phone (see [New sites](#new-sites)) |
+| `newSites.maxPerDay` | `5` | New-site requests in 24 hours (1 to 20) |
 
-A site is registered in `sites[]`:
+A site is registered in `sites[]` (a proposed new site uses the same keys):
 
 | Key | What it does |
 |---|---|
@@ -359,14 +411,18 @@ Loopback only, with `Authorization: Bearer <token>`. Requests with another `Host
 | Method and path | Use |
 |---|---|
 | `GET /v1/health` | `{"ok": true}` |
-| `GET /v1/sites` | Registered sites (id, name, origin, actions, `remembered`) and `history_url` |
-| `POST /v1/login_request` `{"site": "…"}` | Asks for a sign-in. Optional: `"reason": "…"`, `"mode": "action", "action": "…"` (plan B) and `"ttl_seconds"` (only to shorten the link). With approval it answers `request_id`, `approval_url`, `expires_at` and `auto_skipped` (why it didn't sign in by itself, or `null`). With a remembered password it answers `auto: true` and no link: poll the status until the end |
-| `GET /v1/requests/:id` | `pending → submitted → logging_in → [needs_otp] → checking → delivered \| completed \| blocked \| failed \| expired \| rejected \| cancelled`. When `delivered`: `delivered_cookies` (names only), `landing_url` and, if it was remembered, `result.remembered`. When `blocked`: where the leak was found, never the value. An automatic sign-in waiting for the code: `otp_url`. An automatic sign-in that failed: `error.fallback: "approval"` and, if the password was forgotten, `error.forgotten` |
+| `GET /v1/sites` | Registered and learned sites (id, name, origin, actions, `remembered`, `learned`), `history_url` and `new_sites` (`{"enabled", "per_day", "left_today"}` or `{"enabled": false}`) |
+| `POST /v1/login_request` `{"site": "…"}` | Asks for a sign-in. Optional: `"reason": "…"`, `"mode": "action", "action": "…"` (plan B) and `"ttl_seconds"` (only to shorten the link). With approval it answers `request_id`, `approval_url`, `expires_at` and `auto_skipped` (why it didn't sign in by itself, or `null`). With a remembered password it answers `auto: true` and no link: poll the status until the end. With `newSites.enabled`, `"new_site": {…}` (a site definition) instead of `site` proposes a site that isn't in the list: `new_site: true` and always a link |
+| `GET /v1/requests/:id` | `pending → submitted → logging_in → [needs_otp] → checking → delivered \| completed \| blocked \| failed \| expired \| rejected \| cancelled`. When `delivered`: `delivered_cookies` (names only), `landing_url` and, if it was remembered, `result.remembered`; for a new site, `result.learned`. When `blocked`: where the leak was found, never the value. An automatic sign-in waiting for the code: `otp_url`. An automatic sign-in that failed: `error.fallback: "approval"` and, if the password was forgotten, `error.forgotten` |
 | `POST /v1/requests/:id/cancel` | Cancels |
 | `POST /v1/sites/:id/forget` | Forgets that site's remembered password: `{"site", "forgotten"}` |
+| `POST /v1/sites/:id/forget_site` | Forgets a site added from the phone, and its remembered password: `{"site", "forgotten", "password_forgotten"}` |
 
 Errors are JSON with a stable `error` code, for example `site_not_registered` (404), `bad_reason`
 (400), `request_in_progress` (409, one active request per site) and `too_many_active_requests` (429).
+New sites add `new_sites_disabled` (403), `bad_new_site` (400, with `detail`), `site_registered` and
+`origin_registered` (409), `site_address_refused` (403, with `reason` and `host`),
+`new_site_daily_limit` (429) and `too_many_learned_sites` (409).
 
 ### Agent client
 
@@ -379,6 +435,8 @@ node scripts/agent-client.js request <site> [--action X] [--reason "why"]
 node scripts/agent-client.js status <request_id>
 node scripts/agent-client.js cancel <request_id>
 node scripts/agent-client.js forget <site>
+node scripts/agent-client.js propose <site.json|-> [--action X] [--reason "why"]   # newSites.enabled
+node scripts/agent-client.js forget-site <site>
 ```
 
 `request` prints the request. With an `approval_url`, the agent sends it to the owner. If the
@@ -388,15 +446,19 @@ the owner; if the sign-in didn't end well, it asks again and prints the new requ
 and what happened before in `fallback_from`. On stderr it reminds the agent to tell the owner about
 every automatic sign-in.
 
+`propose` reads a site definition from a file (or stdin with `-`) and sends it as `new_site`. The
+answer is a request like any other, with `new_site: true` and the link for the owner.
+
 ## Files
 
 | Path | What it is |
 |---|---|
 | `src/server.js` | Entry point: the agent API and the approval page (both on 127.0.0.1 only) |
-| `src/api.js` | `login_request` (with approval or automatic), status, cancel, sites, forget |
-| `src/approval.js` | Approval page: preview, credentials, "Remember", SMS code, reject, steps, screenshots and history |
+| `src/api.js` | `login_request` (with approval or automatic, or a new site), status, cancel, sites, forget, forget_site |
+| `src/approval.js` | Approval page: preview, credentials, "Remember", new sites, SMS code, reject, steps, screenshots and history |
 | `src/i18n.js` | Text catalog for the pages: `en` (default) and `es`, chosen by `ui.locale` |
 | `src/remember.js` | Remembered logins: encrypted vault, daily cap, history and what to do when each sign-in ends |
+| `src/newsites.js` | New sites: the proposal's checks, public-address guard and browser pinning, the learned list, cap and history |
 | `src/rut.js` | RUT: normalizes, verifies the check digit and formats it with dots, with a hyphen or plain |
 | `src/fields.js` | Username kinds (`text`, `rut`, `email`, `number`): form field, validation, what is typed into the site and the read-back |
 | `src/login.js` | Headless sign-in, preview, leak check, hand-over and plan B |
@@ -415,6 +477,7 @@ every automatic sign-in.
 | `scripts/build-ocr.js` | Builds `build/ocr-vision` |
 | `scripts/agent-client.js` | Client for the agent |
 | `config/doorman.production.example.json` | Example configuration |
+| `docs/new-sites.md` | New sites approved from the phone: flow, guards, API and an example definition |
 
 ## Limitations
 
@@ -456,7 +519,14 @@ every automatic sign-in.
 - **Network filter.** Playwright doesn't intercept the hops of a redirect: a redirect chain from the
   allowed origin is not blocked (the destination receives that GET, with nothing typed). The doorman
   checks the final origin before typing, and the registered site's server always receives the
-  password (it is the legitimate destination).
+  password (it is the legitimate destination). New and learned sites close this gap: their browser
+  can't resolve any host outside the approved ones.
+- **New sites.** The owner is the last check on a new site's address: look-alike domains move from
+  "a link that pretends to be the doorman" to "a site the agent proposes". The page shows the exact
+  address in ASCII, every other address and an explicit confirmation. The password manager doesn't
+  help here: on the approval page it matches the doorman's address, which is the same for every
+  site. The address check is a point in time: the pin uses the address checked when the browser
+  starts.
 - **Simple flows.** Fixed selectors, and the login form in the main page (not in a cross-origin
   iframe). No captchas: if the site shows one, the sign-in fails; the doorman doesn't solve it and
   doesn't hide that it is an automated browser. Sites can detect headless Chrome.

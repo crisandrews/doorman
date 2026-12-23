@@ -396,11 +396,12 @@ export function httpPhone(approvalUrl) {
     async open() {
       return request('GET', u.pathname);
     },
-    // Full flow: open, submit the credentials (with "Remember" if asked), (SMS code), wait for the final result.
-    async approve({ username, password, getSms, remember = false }) {
+    // Full flow: open, submit the credentials (with "Remember" if asked, and any extra field such as the new-site
+    // confirmation), (SMS code), wait for the final result.
+    async approve({ username, password, getSms, remember = false, extra = {} }) {
       const g = await request('GET', u.pathname);
       if (g.status !== 200) return { final: g };
-      const p = await request('POST', u.pathname, { csrf: csrfOf(g.text), username, password, ...(remember ? { remember: '1' } : {}) });
+      const p = await request('POST', u.pathname, { csrf: csrfOf(g.text), username, password, ...(remember ? { remember: '1' } : {}), ...extra });
       if (p.status !== 303) return { final: p, post: p };
       // /status answers in ~2.5 s at most (a progress page that reloads itself): keep asking until the final
       // result, with a time limit instead of a number of rounds.

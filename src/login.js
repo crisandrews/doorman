@@ -12,6 +12,7 @@ import { buildSecrets, forBrowser, scanText, scanDir, scanOcr, applyPolicy } fro
 import { ocrAvailable, ocrPng } from './ocr.js';
 import { injectCookies, injectLocalStorage } from './cdp.js';
 import { usernameKindOf } from './fields.js';
+import { hostResolverRules, needsAddressGuard } from './newsites.js';
 
 const CHROME_ARGS = [
   '--disable-breakpad',
@@ -28,15 +29,25 @@ const CHROME_ARGS = [
 // Starts the doorman's own Chrome (headless, controlled over a pipe). It doesn't hide that it is automated
 // (navigator.webdriver stays true): evading bot detection is off limits. Used by the sign-in and by
 // scripts/test-chrome-service.js, so the pre-install check exercises exactly the same launch.
-export function launchDoormanChrome({ cfg, tmpDir }) {
+export function launchDoormanChrome({ cfg, tmpDir, extraArgs = [] }) {
   const { chromium } = loadPlaywright();
   return chromium.launch({
     executablePath: chromeExecutable(cfg.browser.executablePath),
     headless: true,
-    args: CHROME_ARGS,
+    args: [...CHROME_ARGS, ...extraArgs],
     env: { HOME: process.env.HOME || '/tmp', TMPDIR: tmpDir, PATH: '/usr/bin:/bin' },
   });
 }
+
+// A site the owner added from the phone (src/newsites.js): its hosts must resolve only to public addresses, and the
+// doorman's Chrome is pinned to the addresses just checked (any other name fails to resolve). Registered sites: null.
+async function addressPins(site, guard) {
+  if (!needsAddressGuard(site)) return null;
+  if (!guard) throw new DoormanError('site_address_refused');
+  return guard.resolve(site);
+}
+
+const pinnedArgs = (pins) => (pins ? [`--host-resolver-rules=${hostResolverRules(pins)}`] : []);
 
 function makeAllowedCheck(site) {
   const allowed = new Set(site.allowedOrigins);
@@ -255,7 +266,7 @@ async function restrictedContext(browser, origins, { blockedOrigins, requestUrls
 // the same restricted network, checks the origin and the form's target, waits for the load and takes a screenshot. It
 // types nothing and there are no secrets to check yet: the context is new, without cookies. The screenshot stays in
 // memory (req.shots.preview) together with the real address the page ended up at, which the form shows.
-export async function runPreview({ req, cfg }) {
+export async function runPreview({ req, cfg, guard = null }) {
   if (req.abort.signal.aborted) return;
   const site = req.site;
   const timeout = cfg.browser.stepTimeoutSeconds * 1000;
@@ -266,7 +277,9 @@ export async function runPreview({ req, cfg }) {
   let browser = null;
   let shot;
   try {
-    browser = await launchDoormanChrome({ cfg, tmpDir: path.join(cfg.dataDir, 'tmp') });
+    const pins = await addressPins(site, guard);
+    if (ac.signal.aborted) throw new DoormanError('aborted');
+    browser = await launchDoormanChrome({ cfg, tmpDir: path.join(cfg.dataDir, 'tmp'), extraArgs: pinnedArgs(pins) });
     const browserRef = browser;
     ac.signal.addEventListener('abort', () => browserRef.close().catch(() => {}), { once: true });
     if (ac.signal.aborted) throw new DoormanError('aborted');
@@ -541,7 +554,7 @@ function landingUrl(site, page) {
   return u.origin + u.pathname;
 }
 
-export async function runLogin({ req, store, cfg, creds }) {
+export async function runLogin({ req, store, cfg, creds, guard = null }) {
   const site = req.site;
   const timeout = cfg.browser.stepTimeoutSeconds * 1000;
   // Wait for the sign-in's outcome (redirects, the app storing its session): longer than a single step.
@@ -561,7 +574,9 @@ export async function runLogin({ req, store, cfg, creds }) {
   let unguardItems = () => {};
   try {
     store.setState(req, 'logging_in');
-    browser = await launchDoormanChrome({ cfg, tmpDir });
+    // A site added from the phone: its addresses are checked again now, and the browser can only reach those.
+    const pins = await addressPins(site, guard);
+    browser = await launchDoormanChrome({ cfg, tmpDir, extraArgs: pinnedArgs(pins) });
     // If the owner rejects, it expires or the service shuts down: close the browser right away.
     const browserRef = browser;
     req.abort.signal.addEventListener('abort', () => browserRef.close().catch(() => {}), { once: true });
@@ -584,6 +599,8 @@ export async function runLogin({ req, store, cfg, creds }) {
     // The username arrives validated and normalized from the approval page and is typed the way the site expects it
     // (e.g. the RUT with dots). Each field is read back; for the password only the length is compared (the value
     // never leaves the browser).
+    // And once more right before typing: the names must still resolve only to public addresses.
+    if (pins) await guard.resolve(site);
     const kind = usernameKindOf(site);
     const userField = page.locator(site.selectors.username).first();
     const passField = page.locator(site.selectors.password).first();
@@ -773,7 +790,9 @@ export async function runLogin({ req, store, cfg, creds }) {
         await Promise.race([captureForOwner(page, req, 'failure', browserSecrets, site).catch(() => {}), sleep(8000)]);
       }
       const field = err instanceof DoormanError && err.field ? { field: err.field } : {};
-      store.setState(req, 'failed', { error: { code, ...field, ...(diag ? { diag } : {}) } });
+      // A refused address says why and which host (no secrets: a reason code and a host name).
+      const refusal = err instanceof DoormanError && code === 'site_address_refused' && err.extra ? { reason: err.extra.reason, host: err.extra.host } : {};
+      store.setState(req, 'failed', { error: { code, ...field, ...refusal, ...(diag ? { diag } : {}) } });
     }
   } finally {
     creds.username = null;

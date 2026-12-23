@@ -80,6 +80,18 @@ test('API: refuses sites that are not registered, URLs and lookalikes', async ()
     const r = await api('POST', '/v1/login_request', body);
     assert.equal(r.status, 400, `invalid body ${JSON.stringify(body)}`);
   }
+  // A site that isn't registered can't be proposed either unless newSites is on (it is off by default).
+  const proposal = { id: 'lookalike', origin: lookalike.origin, selectors: { username: '#rut', password: '#password', submit: '#sign-in', success: '#welcome' }, sessionCookies: ['fb_session'] };
+  for (const body of [{ new_site: proposal }, { site: 'lookalike', new_site: proposal }, { site: 'fake-bank', new_site: { ...proposal, id: 'fake-bank' } }]) {
+    const r = await api('POST', '/v1/login_request', body);
+    assert.equal(r.status, 403, JSON.stringify(r.json));
+    assert.equal(r.json.error, 'new_sites_disabled');
+  }
+  const sites = await api('GET', '/v1/sites');
+  assert.deepEqual(sites.json.new_sites, { enabled: false });
+  assert.ok(sites.json.sites.every((s) => s.learned === false));
+  assert.equal((await api('POST', '/v1/sites/fake-bank/forget_site')).status, 409);
+  assert.equal((await api('POST', '/v1/sites/lookalike/forget_site')).status, 404);
   const badAction = await api('POST', '/v1/login_request', { site: 'fake-bank', mode: 'action', action: 'transfer' });
   assert.equal(badAction.status, 400);
   assert.equal(badAction.json.error, 'action_not_registered');

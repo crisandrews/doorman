@@ -5,6 +5,11 @@
 //   node scripts/agent-client.js status <request_id>
 //   node scripts/agent-client.js cancel <request_id>
 //   node scripts/agent-client.js forget <site>          → forgets that site's remembered password
+//   node scripts/agent-client.js propose <file.json|-> [--action <name>] [--reason "why"]
+//                                                       → a site that isn't in the list (needs newSites.enabled): the
+//                                                         definition (same keys as a site in the configuration) goes to
+//                                                         the owner, who approves its exact address on the phone
+//   node scripts/agent-client.js forget-site <site>     → forgets a site the owner added from the phone
 //   node scripts/agent-client.js -h | --help            → usage
 // Token: DOORMAN_AGENT_TOKEN_FILE (default ~/.config/doorman/agent-token), read only right before the first API call:
 // usage and argument errors never touch it. API: DOORMAN_API.
@@ -23,7 +28,8 @@ const api = process.env.DOORMAN_API || 'http://127.0.0.1:8711';
 const tokenFile = process.env.DOORMAN_AGENT_TOKEN_FILE || path.join(os.homedir(), '.config', 'doorman', 'agent-token');
 const WAIT_AUTO_MS = Number(process.env.DOORMAN_WAIT_AUTO_MS) || 150000;
 const TERMINAL = new Set(['delivered', 'completed', 'failed', 'blocked', 'expired', 'rejected', 'cancelled']);
-const USAGE = 'Usage: agent-client.js sites | request <site> [--action X] [--reason "why"] | status <id> | cancel <id> | forget <site>';
+const USAGE =
+  'Usage: agent-client.js sites | request <site> [--action X] [--reason "why"] | propose <file.json|-> [--action X] [--reason "why"] | status <id> | cancel <id> | forget <site> | forget-site <site>';
 
 let token = null;
 function agentToken() {
@@ -79,26 +85,44 @@ if (cmd === '-h' || cmd === '--help') {
   console.log(USAGE);
   process.exit(0);
 }
-if (!(cmd === 'sites' || (['request', 'status', 'cancel', 'forget'].includes(cmd) && arg))) {
+if (!(cmd === 'sites' || (['request', 'propose', 'status', 'cancel', 'forget', 'forget-site'].includes(cmd) && arg))) {
   console.error(USAGE);
   process.exit(2);
 }
+// propose: the definition comes from a file (or stdin with "-"), read and checked as JSON before touching the token.
+let newSite;
+if (cmd === 'propose') {
+  try {
+    newSite = JSON.parse(fs.readFileSync(arg === '-' ? 0 : arg, 'utf8'));
+  } catch (err) {
+    console.error(`propose: the site definition must be a JSON file (${err.code || 'invalid JSON'})`);
+    process.exit(2);
+  }
+  if (!newSite || typeof newSite !== 'object' || Array.isArray(newSite)) {
+    console.error('propose: the site definition must be a JSON object');
+    process.exit(2);
+  }
+}
 let res;
 if (cmd === 'sites') res = await call('GET', '/v1/sites');
-else if (cmd === 'request' && arg) {
+else if ((cmd === 'request' || cmd === 'propose') && arg) {
   const opt = (name) => {
     const i = rest.indexOf(name);
     return i >= 0 ? rest[i + 1] : undefined;
   };
-  const body = { site: arg };
+  const body = cmd === 'propose' ? { new_site: newSite } : { site: arg };
   const action = opt('--action');
   if (action !== undefined) Object.assign(body, { mode: 'action', action });
   // The reason is shown on the approval page ("Reason given by …"): one line, up to 140 characters.
   const reason = opt('--reason');
   if (reason !== undefined) body.reason = reason;
   res = await request(body);
+  if (res.status === 201 && res.json.new_site && res.json.approval_url) {
+    console.error('New site: send approval_url to the owner. The page shows its exact address; if they approve and it signs in, it is added and later requests use its id.');
+  }
 } else if (cmd === 'status' && arg) res = await call('GET', `/v1/requests/${encodeURIComponent(arg)}`);
 else if (cmd === 'cancel' && arg) res = await call('POST', `/v1/requests/${encodeURIComponent(arg)}/cancel`);
 else if (cmd === 'forget' && arg) res = await call('POST', `/v1/sites/${encodeURIComponent(arg)}/forget`);
+else if (cmd === 'forget-site' && arg) res = await call('POST', `/v1/sites/${encodeURIComponent(arg)}/forget_site`);
 console.log(JSON.stringify(res.json, null, 2));
 process.exit(res.status < 400 ? 0 : 1);
